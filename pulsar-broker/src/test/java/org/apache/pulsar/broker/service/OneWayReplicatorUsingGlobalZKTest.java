@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.fail;
 import java.time.Duration;
@@ -495,6 +496,41 @@ public class OneWayReplicatorUsingGlobalZKTest extends OneWayReplicatorTest {
                     .getTopicPoliciesAsync(TopicName.get(topicName), GLOBAL_ONLY).join();
             assertFalse(op2.isPresent());
         }
+    }
+
+    @DataProvider
+    public Object[][] deleteLocalPartitionFirst() {
+        return new Object[][]{{true}, {false}};
+    }
+
+    @Test(dataProvider = "deleteLocalPartitionFirst")
+    public void testDeleteLocalPoliciesAfterRemotePartitionedTopicDeletion(boolean deletePartitionFirst)
+            throws Exception {
+        TopicName parent = TopicName.get(BrokerTestUtil.newUniqueName("persistent://" + replicatedNamespace + "/tp_"));
+        String topic = parent.toString();
+        admin1.topics().createPartitionedTopic(topic, 2);
+        admin1.topicPolicies().setReplicationClusters(topic, List.of(cluster1));
+        admin2.topicPolicies().setReplicationClusters(topic, List.of(cluster2));
+        admin2.topics().createMissedPartitions(topic);
+        String lastPartition = parent.getPartition(1).toString();
+        admin2.topics().delete(parent.getPartition(0).toString(), true);
+        if (deletePartitionFirst) {
+            admin2.topics().delete(lastPartition, true);
+        }
+        admin1.topics().deletePartitionedTopic(topic, true);
+        Awaitility.await().untilAsserted(() -> assertEquals(
+                broker2.fetchPartitionedTopicMetadataAsync(parent).get().partitions, 0));
+        assertTrue(pulsar2.getTopicPoliciesService().getTopicPoliciesAsync(parent, LOCAL_ONLY).get().isPresent());
+        assertThrows(PulsarAdminException.NotFoundException.class,
+                () -> admin2.topics().deletePartitionedTopic(topic, true));
+        if (!deletePartitionFirst) {
+            assertTrue(pulsar2.getTopicPoliciesService().getTopicPoliciesAsync(parent, LOCAL_ONLY).get().isPresent());
+            admin2.topics().delete(lastPartition, true);
+        }
+        assertTrue(pulsar2.getTopicPoliciesService().getTopicPoliciesAsync(parent, LOCAL_ONLY).get().isEmpty(),
+                "Deleting a partitioned topic in both clusters must remove the last local policy");
+        assertThrows(PulsarAdminException.NotFoundException.class,
+                () -> admin2.topics().deletePartitionedTopic(topic, true));
     }
 
     @Test(enabled = false)

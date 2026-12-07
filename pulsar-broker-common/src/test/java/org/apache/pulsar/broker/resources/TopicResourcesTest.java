@@ -73,6 +73,22 @@ public class TopicResourcesTest {
         verify(metadataStore).registerCancellableListener(any());
     }
 
+    @Test
+    public void testPersistentTopicOrPartitionExists() {
+        TopicName topic = TopicName.get("persistent://tenant/ns/a b");
+        String path = "/managed-ledgers/tenant/ns/persistent";
+        String name = topic.getEncodedLocalName();
+        when(metadataStore.sync(path)).thenReturn(CompletableFuture.completedFuture(null));
+        when(metadataStore.getChildrenFromStore(path)).thenReturn(
+                CompletableFuture.completedFuture(List.of(name + "-partition-01",
+                        name + "-partition-1-DLQ-partition-0")),
+                CompletableFuture.completedFuture(List.of(name + "-partition-11")),
+                CompletableFuture.completedFuture(List.of(name)));
+        assertThat(topicResources.persistentTopicOrPartitionExists(topic).join()).isFalse();
+        assertThat(topicResources.persistentTopicOrPartitionExists(topic).join()).isTrue();
+        assertThat(topicResources.persistentTopicOrPartitionExists(topic).join()).isTrue();
+    }
+
     /**
      * The cursors of a managed ledger come from the metadata store after a sync, not from the local cache, which
      * may not have a cursor that another broker just created yet.

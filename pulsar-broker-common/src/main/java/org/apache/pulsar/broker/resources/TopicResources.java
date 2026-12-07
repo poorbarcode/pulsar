@@ -20,6 +20,7 @@ package org.apache.pulsar.broker.resources;
 
 import static org.apache.pulsar.common.util.Codec.decode;
 import com.google.common.annotations.VisibleForTesting;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -108,6 +109,31 @@ public class TopicResources {
     public CompletableFuture<Boolean> persistentTopicExists(TopicName topic) {
         String path = MANAGED_LEDGER_PATH + "/" + topic.getPersistenceNamingEncoding();
         return store.exists(path);
+    }
+
+    /** Whether the persistent topic itself or any of its partitions still has a local managed ledger. */
+    public CompletableFuture<Boolean> persistentTopicOrPartitionExists(TopicName topic) {
+        String path = MANAGED_LEDGER_PATH + "/" + topic.getNamespace() + "/persistent";
+        String name = topic.getEncodedLocalName();
+        String prefix = name + TopicName.PARTITIONED_TOPIC_SUFFIX;
+        return store.sync(path).thenCompose(__ -> store.getChildrenFromStore(path)).thenApply(children -> {
+            if (Collections.binarySearch(children, name) >= 0) {
+                return true;
+            }
+            // Children are sorted. Inspect only names starting with this parent's partition prefix.
+            int index = Collections.binarySearch(children, prefix);
+            for (int i = index < 0 ? -index - 1 : index; i < children.size(); i++) {
+                String child = children.get(i);
+                if (!child.startsWith(prefix)) {
+                    break;
+                }
+                if (child.lastIndexOf(TopicName.PARTITIONED_TOPIC_SUFFIX) == name.length()
+                        && TopicName.getPartitionIndex(child) >= 0) {
+                    return true;
+                }
+            }
+            return false;
+        });
     }
 
     /**

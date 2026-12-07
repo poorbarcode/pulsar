@@ -180,9 +180,7 @@ public class SystemTopicBasedTopicPoliciesService implements TopicPoliciesServic
     }
 
     /**
-     * @param keepGlobalPolicies only be used when a topic was deleted because users removes current
-     *    cluster from the policy "replicatedClusters".
-     *    See also https://github.com/apache/pulsar/blob/master/pip/pip-422.md
+     * @param keepGlobalPolicies whether to delete only this cluster's local policies
      */
     @Override
     public CompletableFuture<Void> deleteTopicPoliciesAsync(TopicName topicName,

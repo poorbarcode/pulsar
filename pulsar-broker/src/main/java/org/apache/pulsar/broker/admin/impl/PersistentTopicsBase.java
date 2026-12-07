@@ -994,15 +994,17 @@ public class PersistentTopicsBase extends AdminResource {
                             final int numPartitions = partitionedMeta.partitions;
                             if (numPartitions < 1) {
                                 return pulsar().getNamespaceService().checkNonPartitionedTopicExists(topicName)
-                                        .thenApply(exists -> {
+                                        .thenCompose(exists -> {
                                     if (exists) {
-                                        throw new RestException(Response.Status.CONFLICT,
+                                                return CompletableFuture.failedFuture(new RestException(
+                                                        Response.Status.CONFLICT,
                                                 String.format("%s is a non-partitioned topic. Instead of calling"
-                                                        + " delete-partitioned-topic please call delete.", topicName));
-                                    } else {
-                                        throw new RestException(Status.NOT_FOUND,
-                                                String.format("Topic %s not found.", topicName));
+                                                                + " delete-partitioned-topic please call delete.",
+                                                                topicName)));
                                     }
+                                            return deleteOrphanedLocalPolicies(topicName).thenCompose(___ ->
+                                                    CompletableFuture.failedFuture(new RestException(Status.NOT_FOUND,
+                                                            String.format("Topic %s not found.", topicName))));
                                 });
                             }
                             return internalRemovePartitionsAuthenticationPoliciesAsync()
@@ -1416,7 +1418,32 @@ public class PersistentTopicsBase extends AdminResource {
     protected CompletableFuture<Void> internalDeleteTopicAsync(boolean authoritative, boolean force) {
         return validateNamespaceOperationAsync(topicName.getNamespaceObject(), NamespaceOperation.DELETE_TOPIC)
                 .thenCompose(__ -> validateTopicOwnershipAsync(topicName, authoritative))
-                .thenCompose(__ -> pulsar().getBrokerService().deleteTopic(topicName.toString(), force));
+                .thenCompose(__ -> pulsar().getBrokerService().deleteTopic(topicName.toString(), force))
+                .thenCompose(__ -> topicName.isPartitioned()
+                        ? deleteOrphanedLocalPolicies(TopicName.get(topicName.getPartitionedTopicName()))
+                        : CompletableFuture.completedFuture(null));
+    }
+
+    private CompletableFuture<Void> deleteOrphanedLocalPolicies(TopicName parent) {
+        if (parent.getDomain() != TopicDomain.persistent || parent.isPartitioned()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        var partitions = getPulsarResources().getNamespaceResources().getPartitionedTopicResources();
+        return partitions.partitionedTopicExistsAsync(parent).thenCompose(exists -> {
+            if (exists) {
+                return CompletableFuture.completedFuture(null);
+            }
+            // A peer can delete the shared partition count before this cluster deletes its last partition.
+            return getPulsarResources().getTopicResources().persistentTopicOrPartitionExists(parent)
+                    .thenCompose(localTopicExists -> {
+                        if (localTopicExists) {
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        return partitions.getPartitionedTopicMetadataAsync(parent, true).thenCompose(metadata ->
+                                metadata.isPresent() ? CompletableFuture.completedFuture(null)
+                                        : pulsar().getTopicPoliciesService().deleteTopicPoliciesAsync(parent, true));
+                    });
+        });
     }
 
     /**
